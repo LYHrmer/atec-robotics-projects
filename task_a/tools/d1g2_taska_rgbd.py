@@ -16,23 +16,10 @@ import cv2
 import numpy as np
 
 
-R_BODY_CAMERA = np.array([[0., 0., 1.], [-1., 0., 0.], [0., -1., 0.]])
-T_BODY_CAMERA = np.array([0.4075, 0., 0.10])
-
-
-def body_camera_rotation(mount_pitch_deg=0.):
-    """Fixed camera-to-body rotation; positive pitch points the camera down.
-
-    The zero-pitch optical +Z axis is body +X. Left-multiplying by body
-    R_y(+pitch) changes it to [cos(pitch), 0, -sin(pitch)]. This is the mount
-    setting only; it does not measure or correct the robot's attitude.
-    """
-    pitch = float(mount_pitch_deg)
-    if not math.isfinite(pitch):
-        raise ValueError("mount_pitch_deg must be finite")
-    angle = math.radians(pitch)
-    c, s = math.cos(angle), math.sin(angle)
-    return np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]]) @ R_BODY_CAMERA
+if __package__:
+    from .d1g2_taska_depth import R_BODY_CAMERA, T_BODY_CAMERA, body_camera_rotation
+else:
+    from d1g2_taska_depth import R_BODY_CAMERA, T_BODY_CAMERA, body_camera_rotation
 
 
 class RGBDOdometry:

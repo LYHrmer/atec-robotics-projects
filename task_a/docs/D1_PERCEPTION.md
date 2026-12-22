@@ -1,0 +1,30 @@
+# Task A 前视深度与 D1 抬腿
+
+原有的 RGB-D 里程计负责导航。现在同一帧的光轴深度也能送到轮足控制。保留原导航、平地策略、331 维残差网络和 7 个 G2 动作。默认 `off`，原有的全程成绩均来自未启用新模块的版本。
+
+## 对接方式
+
+- [深度几何与台沿跟踪](../tools/d1g2_taska_depth.py) 由本仓库和 [D1 Mac 训练端](https://github.com/LYHrmer/ddt-d1-rl-lab/tree/main/d1_mac) 共用。使用前置 RGB-D 的光轴 Z 深度，单位米。640×480 图像按 10 Hz 更新，取 9 列 × 120 行。实时内参沿用导航的像素中心校正。默认俯角 30°，光心相对机身在前方 407.5 mm、上方 100 mm。这是仿真外参，未验证实物支架。
+- 重力方向用于校平。对直立台沿和两侧平台做多列一致性检查，延迟 40 ms 并至少观测两次，再按 50 Hz 推算距离。Task A 使用 81 维本体观测的机身速度，Mac 使用陀螺仪与编码器。未向策略传入赛道坐标或真实台阶尺寸。
+- [策略接口](../tools/d1g2_taska_lift.py) 读取 24 维输入，以六个增益调制预设的前后腿动作。仅针对正对、高度估计 34–46 mm 的单级上台。映射到 23 维动作中的大腿、小腿与轮速，保持髋和 G2 通道。零前速、急转、恢复停机或大倾角时清除跟踪。超过 3.2 秒没有新有效台沿时过期。
+- [原赛道](../source/atec_rl_lab/atec_rl_lab/tasks/task_a/terrain.py) 的楼梯高 50–200 mm、踏面宽 300 mm。多级楼梯可见至少三个一致台面时记录上下行方向和高差，取消单级动作。遮挡时可能无法识别，空结果不能解释为平地。没有把 4 cm 抬腿策略用于攀登正式楼梯。
+
+## 验证与运行
+
+在 `task_a` 目录，仅安装 NumPy 即可运行接口测试。
+
+```bash
+python -m unittest tools.test_d1g2_taska_lift
+```
+
+如将两个仓库并列克隆，在原 Isaac Lab 环境、原厂 D1+G2 资源及赛道资产已就绪时，可以先运行只记录建议的模式。脚本接受额外参数。
+
+```bash
+actor="$(cd ../../ddt-d1-rl-lab && pwd)/d1_mac/results/p1-42.npz"
+bash scripts/run_taska.sh --terrain_mode shadow --terrain_actor "$actor" \
+    --output outputs/d1-depth-shadow
+```
+
+`shadow` 把距离、高度、观测年龄、楼梯观测和建议动作写入 `terrain.jsonl`，原控制指令不变。只有显式使用 `--terrain_mode assist` 才叠加动作，限仿真。请在新输出目录中比较。现有验证包括 NumPy 接口测试和 Mac MuJoCo 单级台阶，并未运行带新分支的 Isaac Lab 整条赛道。
+
+[指令样本](../tools/d1g2_taska_commands.json) 来自仓库两次完整仿真中的纵向速度，每 0.5 秒一条，保留原始提交与行号。它们供 Mac 短场景对照使用，不含原始图像、姿态或转向的回放。

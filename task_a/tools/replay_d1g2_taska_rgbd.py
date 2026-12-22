@@ -326,7 +326,7 @@ def main(argv=None):
     output.mkdir(parents=True, exist_ok=False)
     cv2.setNumThreads(args.opencv_threads)
     cv2.setRNGSeed(20260909)
-    sources = [Path(__file__).resolve(), ROOT / "tools/d1g2_taska_rgbd.py", ROOT / "tools/d1g2_taska_navigation.py"]
+    sources = [Path(__file__).resolve(), ROOT / "tools/d1g2_taska_rgbd.py", ROOT / "tools/d1g2_taska_depth.py", ROOT / "tools/d1g2_taska_navigation.py"]
     summary = {
         "schema_version": 1, "status": "running", "capture_dir": str(capture_dir), "output": str(output),
         "device": "cpu", "simulation_started": False, "full_course_tested": False,

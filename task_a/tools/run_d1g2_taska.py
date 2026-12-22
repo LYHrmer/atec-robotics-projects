@@ -33,6 +33,9 @@ parser.add_argument('--policy', type=Path)
 parser.add_argument('--policy_backend', choices=('reference', 'torch'), default='torch')
 parser.add_argument('--residual_checkpoint', type=Path)
 parser.add_argument('--navigation', choices=('heading', 'odometry_50hz', 'odometry_200hz', 'rgbd'), default='heading')
+parser.add_argument('--terrain_mode', choices=('off','shadow','assist'), default='off',
+                    help='D1 depth branch in simulation. Shadow logs proposals without changing actions.')
+parser.add_argument('--terrain_actor', type=Path, help='P1 MLP weights exported as a numpy NPZ.')
 parser.add_argument('--capture_sensors', action='store_true')
 parser.add_argument('--axis_heading', action='store_true',
                     help='Correct visual yaw using observed known Task A grid directions, RGB-D and gravity.')
@@ -65,6 +68,11 @@ if not 0 <= args.camera_pitch_deg <= 45:
     parser.error('camera_pitch_deg must be in [0,45].')
 if args.rough_speed is not None and (args.navigation != 'rgbd' or not 0 < args.rough_speed <= args.speed):
     parser.error('rough_speed requires RGB-D navigation and must be in (0,speed].')
+if args.terrain_mode != 'off':
+    if args.navigation != 'rgbd' or not args.terrain_actor or not args.terrain_actor.is_file():
+        parser.error('Terrain mode requires --navigation rgbd and --terrain_actor PATH.npz')
+    if args.terrain_mode == 'assist' and args.mode != 'policy':
+        parser.error('Terrain assistance requires policy mode')
 if args.axis_heading and args.navigation != 'rgbd':
     parser.error('axis_heading requires RGB-D navigation.')
 if args.visual_recovery and (args.navigation != 'rgbd' or not args.axis_heading):
@@ -173,7 +181,8 @@ def main():
         'assets_root': str(args.assets_root.resolve()), 'official_submission': False,
         'seed': args.seed, 'speed_command_mps': args.speed, 'video': args.video,
         'action_joint_names': list(ACTION_JOINT_NAMES), 'action_scales': list(ACTION_SCALES),
-        'scope': 'Original Task A terrain, reward, goal and time limit; custom D1+G2 robot; front RGB-D enabled only for visual navigation/capture.',
+        'scope': 'Original Task A terrain, reward, goal and time limit with custom D1+G2 robot.',
+        'terrain_mode': args.terrain_mode,
         'terminal_state_captured_before_auto_reset': True,
         'heading_estimator': 'ZYX yaw rate from body gyro and projected gravity; no world pose input',
         'navigation_mode': args.navigation,
@@ -257,6 +266,9 @@ def main():
             source_paths.append(ROOT / 'tools/d1g2_taska_navigation.py')
         if args.navigation == 'rgbd':
             source_paths.append(ROOT / 'tools/d1g2_taska_rgbd.py')
+            source_paths.append(ROOT / 'tools/d1g2_taska_depth.py')
+            if args.terrain_mode != 'off':
+                source_paths.extend([ROOT / 'tools/d1g2_taska_lift.py', args.terrain_actor])
             source_paths.append(ROOT / 'tools/d1g2_taska_visual_navigation.py')
             source_paths.append(ROOT / 'tools/d1g2_taska_navigation.py')
         if args.axis_heading:
@@ -310,6 +322,7 @@ def main():
             report['navigation'] = dict(navigator.metadata, sample_hz=200 if args.navigation == 'odometry_200hz' else 50)
             if args.navigation == 'odometry_200hz':
                 env.attach_inertial_navigator(navigator, obs['proprio'][0].detach().cpu().numpy())
+        terrain = terrain_frame = None
         rgbd = None
         rgbd_result = None
         visual_navigator = None
@@ -374,6 +387,15 @@ def main():
                 return (camera.data.output['rgb'][0, :, :, :3].cpu().numpy(),
                         camera.data.output['depth'][0].cpu().numpy().reshape(480, 640))
             rgb, depth = read_front_camera()
+            if args.terrain_mode != 'off':
+                from tools.d1g2_taska_lift import TaskALift, Actor
+                if abs(env.step_dt-.020)>1.e-6:
+                    raise ValueError('The terrain adapter requires a 50 Hz controller')
+                terrain = TaskALift(camera_k, args.camera_pitch_deg, Actor(args.terrain_actor), args.terrain_mode)
+                terrain_frame = depth.copy()
+                report['terrain'] = dict(mode=args.terrain_mode, depth='optical_z_m',
+                                         actor_sha256=hashlib.sha256(args.terrain_actor.read_bytes()).hexdigest(),
+                                         experimental=True, arm_channels_modified=False)
             if args.capture_sensors:
                 save_sensor(args.output/'sensors'/'frame_000000.npz', rgb=rgb, depth=depth, K=camera_k,
                                     K_raw=camera_k_raw, principal_point_correction_px=-0.5,
@@ -403,6 +425,7 @@ def main():
         max_tilt = initial['tilt_degrees']
         sampled_gpu_peak = 0
         route_speed = args.speed
+        terrain_log = (args.output/'terrain.jsonl').open('w') if terrain is not None else None
         trace = (args.output/'trace.jsonl').open('w')
         try:
             with torch.inference_mode():
@@ -450,6 +473,15 @@ def main():
                     else:
                         action_np = policy.action_from_state(proprio[3:6], proprio[9:12],
                                    proprio[12:35], proprio[35:58], command, dt=env.step_dt)
+                    if terrain is not None:
+                        # Inputs refer to the current pre-action observation. Consume a
+                        # frame once, even though the policy runs at five times its rate.
+                        action_np, terrain_record = terrain.step(
+                            step, proprio, command, action_np, terrain_frame,
+                            enabled=(args.mode == 'policy' and step >= args.settle_steps and
+                                     visual_started and not recovery_status.get('recovery_stop_required', False)))
+                        terrain_frame = None
+                        terrain_log.write(json.dumps(terrain_record, allow_nan=False)+'\n')
                     obs, reward, terminated, truncated, _ = env.step(torch.as_tensor(action_np[None], device=env.device))
                     steps = step+1
                     aggregate_reward += float(reward[0])
@@ -463,6 +495,8 @@ def main():
                         startup_navigator.command(obs['proprio'][0].cpu().numpy(), 0., env.step_dt)
                     if use_front_camera and steps % 5 == 0 and not done:
                         rgb, depth = read_front_camera()
+                        if terrain is not None:
+                            terrain_frame = depth.copy()
                         if rgbd is not None:
                             camera_proprio = obs['proprio'][0].cpu().numpy()
                             if estimate_axis_heading is not None:
@@ -566,6 +600,8 @@ def main():
                         break
         finally:
             trace.close()
+            if terrain_log is not None:
+                terrain_log.close()
         report.update(status='finished', reason=reason, steps=steps,
                       simulation_seconds=steps*env.step_dt, wall_seconds=time.monotonic()-start,
                       final=last_state, max_x=max_x, maximum_forward_progress_m=max_x-initial['xyz'][0],
