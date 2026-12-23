@@ -2,7 +2,17 @@
 
 原有的 RGB-D 里程计负责导航。现在同一帧的光轴深度也能送到轮足控制。保留原导航、平地策略、331 维残差网络和 7 个 G2 动作。默认 `off`，原有的全程成绩均来自未启用新模块的版本。
 
-## 对接方式
+## 连续台阶与混合地形
+
+新增 `--terrain_sequence`，可与 `--terrain_mode shadow` 或 `assist` 组合。默认关闭。下节单级逻辑仍可独立运行。
+
+[多台沿跟踪](../tools/d1g2_taska_edges.py) 按重力方向校平 10 Hz 前视深度，寻找在至少五列上可见的立面及相邻水平踏面。每条台沿独立确认，至少两次观测，延迟 40 ms，进入相机盲区后按纵向里程推算，最长保留 6 秒。既不假定有几级，也不按固定间距补齐被遮挡的台阶。
+
+[前后腿调度](../tools/d1g2_taska_sequence.py) 分别选择进入动作窗口的台沿。前腿可处理下一阶，同时后腿处理上一阶。针对 34–55 mm 正向上台复用已训练的 P1 增益，按实测台阶高度切换标定的提前量。短直线仿真在 Mac 上使用理想加速度计估算行程。Task A 保留原来的导航、跟速及机身速度输入。多级模式在 `terrain.jsonl` 写入 `edges`，每项为相对机身的有符号距离和单级高差，单位米。
+
+在 [D1 Mac 实验](https://github.com/LYHrmer/ddt-d1-rl-lab/blob/main/d1_mac/MIXED.md) 中测试的是四级 50 mm × 300 mm 上行短段，44/45 组登顶停稳。SDK、G2 负载、完整赛道及真机结果尚未验证。未覆盖更高台阶、下楼或转弯。
+
+## 单级模式
 
 - [深度几何与台沿跟踪](../tools/d1g2_taska_depth.py) 由本仓库和 [D1 Mac 训练端](https://github.com/LYHrmer/ddt-d1-rl-lab/tree/main/d1_mac) 共用。使用前置 RGB-D 的光轴 Z 深度，单位米。640×480 图像按 10 Hz 更新，取 9 列 × 120 行。实时内参沿用导航的像素中心校正。默认俯角 30°，光心相对机身在前方 407.5 mm、上方 100 mm。这是仿真外参，未验证实物支架。
 - 重力方向用于校平。对直立台沿和两侧平台做多列一致性检查，延迟 40 ms 并至少观测两次，再按 50 Hz 推算距离。Task A 使用 81 维本体观测的机身速度，Mac 使用陀螺仪与编码器。未向策略传入赛道坐标或真实台阶尺寸。
@@ -14,17 +24,17 @@
 在 `task_a` 目录，仅安装 NumPy 即可运行接口测试。
 
 ```bash
-python -m unittest tools.test_d1g2_taska_lift
+python -m unittest tools.test_d1g2_taska_lift tools.test_d1g2_taska_edges
 ```
 
 如将两个仓库并列克隆，在原 Isaac Lab 环境、原厂 D1+G2 资源及赛道资产已就绪时，可以先运行只记录建议的模式。脚本接受额外参数。
 
 ```bash
 actor="$(cd ../../ddt-d1-rl-lab && pwd)/d1_mac/results/p1-42.npz"
-bash scripts/run_taska.sh --terrain_mode shadow --terrain_actor "$actor" \
+bash scripts/run_taska.sh --terrain_mode shadow --terrain_sequence --terrain_actor "$actor" \
     --output outputs/d1-depth-shadow
 ```
 
-`shadow` 把距离、高度、观测年龄、楼梯观测和建议动作写入 `terrain.jsonl`，原控制指令不变。只有显式使用 `--terrain_mode assist` 才叠加动作，限仿真。请在新输出目录中比较。现有验证包括 NumPy 接口测试和 Mac MuJoCo 单级台阶，并未运行带新分支的 Isaac Lab 整条赛道。
+`shadow` 把距离、高度、观测年龄、楼梯观测和建议动作写入 `terrain.jsonl`，原控制指令不变。只有显式使用 `--terrain_mode assist` 才叠加动作，限仿真。请在新输出目录中比较。现有验证包括 NumPy 接口测试和 Mac MuJoCo 单级及四级台阶，并未运行带新分支的 Isaac Lab 整条赛道。
 
 [指令样本](../tools/d1g2_taska_commands.json) 来自仓库两次完整仿真中的纵向速度，每 0.5 秒一条，保留原始提交与行号。它们供 Mac 短场景对照使用，不含原始图像、姿态或转向的回放。

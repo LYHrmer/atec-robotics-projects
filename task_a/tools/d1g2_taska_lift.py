@@ -69,11 +69,18 @@ def combine(action,delta):
 
 class TaskALift:
     """Keep the 331D actor unchanged. Apply a separate optional, simulated correction."""
-    def __init__(self, K, pitch, actor, mode):
+    def __init__(self, K, pitch, actor, mode, sequence=False):
         if mode not in ('shadow','assist'):
             raise ValueError(mode)
         self.mode,self.actor = mode,actor
-        self.tracker = StepTracker(K,pitch)
+        self.sequence = None
+        if sequence:
+            from .d1g2_taska_edges import EdgeMap
+            from .d1g2_taska_sequence import SequenceLift
+            self.tracker = EdgeMap(K,pitch)
+            self.sequence = SequenceLift(actor)
+        else:
+            self.tracker = StepTracker(K,pitch)
         self.last = np.zeros(6)
         self.previous = np.zeros(2)
 
@@ -95,6 +102,8 @@ class TaskALift:
             tr.update(tick,0.,gravity)
             self.last.fill(0.)
             self.previous.fill(0.)
+            if self.sequence is not None:
+                self.sequence.last.fill(0.)
             return np.asarray(action).copy(), dict(**tr.state(), tick=tick, mode=self.mode,
                     proposed_delta=self.last.tolist(), applied=False, disabled=reason)
         v = float(p[:3] @ level_axes(gravity)[:,0])
@@ -106,12 +115,13 @@ class TaskALift:
         pitch = np.arctan2(gravity[0],np.hypot(gravity[1],gravity[2]))
         body = np.array([command[0],v,command[0]-v,pitch*10.,p[4]*.3,
                          p[47:51].mean()/15.,*self.previous])
-        obs,ref = encode(body,float(wheels.mean()),status,self.last)
-        # Only small positive up-steps close to the P1 height. Never override
-        # a stop, a sharp turn or a visual-recovery veto.
-        if not .034<=tr.height<=.046:
-            ref.fill(0.)
-        delta = ref*self.actor(obs)
+        if self.sequence is not None:
+            delta = self.sequence.step(body,float(wheels.mean()),status['edges'])
+        else:
+            obs,ref = encode(body,float(wheels.mean()),status,self.last)
+            if not .034<=tr.height<=.046:
+                ref.fill(0.)
+            delta = ref*self.actor(obs)
         result = combine(action,delta) if self.mode=='assist' else np.asarray(action).copy()
         self.last = delta
         self.previous = result[12:16].reshape(2,2).mean(1)*5./20.
