@@ -38,6 +38,8 @@ parser.add_argument('--terrain_mode', choices=('off','shadow','assist'), default
 parser.add_argument('--terrain_sequence', action='store_true',
                     help='Track successive ascending 4–5 cm risers. Requires a terrain mode.')
 parser.add_argument('--terrain_actor', type=Path, help='P1 MLP weights exported as a numpy NPZ.')
+parser.add_argument('--terrain_timing', type=Path,
+                    help='Optional PPO timing NPZ for --terrain_sequence with --terrain_actor.')
 parser.add_argument('--capture_sensors', action='store_true')
 parser.add_argument('--axis_heading', action='store_true',
                     help='Correct visual yaw using observed known Task A grid directions, RGB-D and gravity.')
@@ -70,6 +72,8 @@ if not 0 <= args.camera_pitch_deg <= 45:
     parser.error('camera_pitch_deg must be in [0,45].')
 if args.rough_speed is not None and (args.navigation != 'rgbd' or not 0 < args.rough_speed <= args.speed):
     parser.error('rough_speed requires RGB-D navigation and must be in (0,speed].')
+if args.terrain_timing is not None and (not args.terrain_sequence or not args.terrain_timing.is_file()):
+    parser.error('Use --terrain_timing PATH.npz with an existing file and --terrain_sequence')
 if args.terrain_sequence and args.terrain_mode == 'off':
     parser.error('Use --terrain_sequence with --terrain_mode shadow or assist')
 if args.terrain_mode != 'off':
@@ -274,7 +278,11 @@ def main():
             if args.terrain_mode != 'off':
                 source_paths.extend([ROOT / 'tools/d1g2_taska_lift.py', args.terrain_actor])
                 if args.terrain_sequence:
-                    source_paths.extend([ROOT / 'tools/d1g2_taska_edges.py', ROOT / 'tools/d1g2_taska_sequence.py'])
+                    source_paths.append(ROOT / 'tools/d1g2_taska_edges.py')
+                    if args.terrain_timing is not None:
+                        source_paths.extend([ROOT / 'tools/d1g2_taska_timing.py', args.terrain_timing])
+                    else:
+                        source_paths.append(ROOT / 'tools/d1g2_taska_sequence.py')
             source_paths.append(ROOT / 'tools/d1g2_taska_visual_navigation.py')
             source_paths.append(ROOT / 'tools/d1g2_taska_navigation.py')
         if args.axis_heading:
@@ -398,11 +406,14 @@ def main():
                 if abs(env.step_dt-.020)>1.e-6:
                     raise ValueError('The terrain adapter requires a 50 Hz controller')
                 terrain = TaskALift(camera_k, args.camera_pitch_deg, Actor(args.terrain_actor),
-                                    args.terrain_mode, sequence=args.terrain_sequence)
+                                    args.terrain_mode, sequence=args.terrain_sequence,
+                                    terrain_timing=args.terrain_timing)
                 terrain_frame = depth.copy()
                 report['terrain'] = dict(mode=args.terrain_mode, depth='optical_z_m',
                                          actor_sha256=hashlib.sha256(args.terrain_actor.read_bytes()).hexdigest(),
                                          experimental=True, arm_channels_modified=False)
+                if args.terrain_timing is not None:
+                    report['terrain']['timing_sha256'] = report['source_sha256'][str(args.terrain_timing)]
             if args.capture_sensors:
                 save_sensor(args.output/'sensors'/'frame_000000.npz', rgb=rgb, depth=depth, K=camera_k,
                                     K_raw=camera_k_raw, principal_point_correction_px=-0.5,

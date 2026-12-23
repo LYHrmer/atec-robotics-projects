@@ -2,6 +2,21 @@
 
 原有的 RGB-D 里程计负责导航。现在同一帧的光轴深度也能送到轮足控制。保留原导航、平地策略、331 维残差网络和 7 个 G2 动作。默认 `off`，原有的全程成绩均来自未启用新模块的版本。
 
+## 用 PPO 学习前后轮的收腿时机
+
+新增可选的 [PPO 时机策略](../tools/d1g2_taska_timing.py)。启动时同时使用 `--terrain_sequence`、`--terrain_actor` 和 `--terrain_timing`。不传时机权重时保留原有控制逻辑。下面的命令在 `task_a` 下运行，需要完整 Isaac Lab 仿真环境。
+
+```bash
+models="$(cd ../../ddt-d1-rl-lab && pwd)/d1_mac/results"
+bash scripts/run_taska.sh --terrain_mode shadow --terrain_sequence \
+    --terrain_actor "$models/p1-43.npz" --terrain_timing "$models/timing/timing.npz" \
+    --output outputs/d1-learned-timing-shadow
+```
+
+每道确认的台沿进入前向 62 cm 观测范围时，策略读取指令速度、估计级高、前后相邻台沿距离、速度误差及机身俯仰。网络决定两个相对轮轴的收腿距离，计划跟随同一台沿穿过近场盲区。6 个输入映射到 2 个连续动作，经过平滑限幅后范围为 8–24 cm。原有固定提前量和速度分段不再决定时机。几何识别、动作形状、P1 幅度策略及停机保护仍保留。时机计划按米写入 `terrain.jsonl` 的 `timing_plans`，`retract_m` 依次为前轴、后轴。视觉恢复否决、急转或停车时清除计划。
+
+权重由 [D1 Mac 仓库](https://github.com/LYHrmer/ddt-d1-rl-lab/tree/main/d1_mac) 的短距离 MuJoCo 仿真训练。此处只验证了 NumPy 策略和控制接口，未在 Isaac Lab 的 D1+G2 整条赛道或实机上验证。建议先在 `shadow` 模式核对指令。
+
 ## 连续台阶与混合地形
 
 新增 `--terrain_sequence`，可与 `--terrain_mode shadow` 或 `assist` 组合。默认关闭。下节单级逻辑仍可独立运行。
@@ -24,7 +39,7 @@
 在 `task_a` 目录，仅安装 NumPy 即可运行接口测试。
 
 ```bash
-python -m unittest tools.test_d1g2_taska_lift tools.test_d1g2_taska_edges
+python -m unittest tools.test_d1g2_taska_lift tools.test_d1g2_taska_edges tools.test_d1g2_taska_timing
 ```
 
 如将两个仓库并列克隆，在原 Isaac Lab 环境、原厂 D1+G2 资源及赛道资产已就绪时，可以先运行只记录建议的模式。脚本接受额外参数。

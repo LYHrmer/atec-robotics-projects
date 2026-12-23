@@ -69,16 +69,23 @@ def combine(action,delta):
 
 class TaskALift:
     """Keep the 331D actor unchanged. Apply a separate optional, simulated correction."""
-    def __init__(self, K, pitch, actor, mode, sequence=False):
+    def __init__(self, K, pitch, actor, mode, sequence=False, terrain_timing=None):
         if mode not in ('shadow','assist'):
             raise ValueError(mode)
+        if terrain_timing is not None and not sequence:
+            raise ValueError('A timing policy requires successive-edge tracking')
         self.mode,self.actor = mode,actor
+        self.timed = terrain_timing is not None
         self.sequence = None
         if sequence:
             from .d1g2_taska_edges import EdgeMap
-            from .d1g2_taska_sequence import SequenceLift
             self.tracker = EdgeMap(K,pitch)
-            self.sequence = SequenceLift(actor)
+            if self.timed:
+                from .d1g2_taska_timing import TimedLift, TimingPolicy
+                self.sequence = TimedLift(actor, TimingPolicy(terrain_timing))
+            else:
+                from .d1g2_taska_sequence import SequenceLift
+                self.sequence = SequenceLift(actor)
         else:
             self.tracker = StepTracker(K,pitch)
         self.last = np.zeros(6)
@@ -102,7 +109,9 @@ class TaskALift:
             tr.update(tick,0.,gravity)
             self.last.fill(0.)
             self.previous.fill(0.)
-            if self.sequence is not None:
+            if self.timed:
+                self.sequence.reset()
+            elif self.sequence is not None:
                 self.sequence.last.fill(0.)
             return np.asarray(action).copy(), dict(**tr.state(), tick=tick, mode=self.mode,
                     proposed_delta=self.last.tolist(), applied=False, disabled=reason)
@@ -117,6 +126,10 @@ class TaskALift:
                          p[47:51].mean()/15.,*self.previous])
         if self.sequence is not None:
             delta = self.sequence.step(body,float(wheels.mean()),status['edges'])
+            if self.timed:
+                status['timing_plans'] = [
+                    dict(distance_m=d, height_m=h, retract_m=trigger.tolist())
+                    for d,h,trigger in self.sequence.plans]
         else:
             obs,ref = encode(body,float(wheels.mean()),status,self.last)
             if not .034<=tr.height<=.046:
